@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addons>
+<addon id="repository.forja" name="Forja Repo" version="1.0.0" provider-name="Forja">
+  <extension point="xbmc.addon.repository" name="Forja Repo">
+    <dir>
+      <info compressed="false">https://raw.githubusercontent.com/forjasource/forja/main/addons.xml</info>
+      <checksum>https://raw.githubusercontent.com/forjasource/forja/main/addons.xml.md5</checksum>
+      <datadir zip="true">https://raw.githubusercontent.com/forjasource/forja/main/</datadir>
+    </dir>
+  </extension>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="es_ES">Repositorio para instalar y actualizar Forja.</summary>
+    <summary lang="en_GB">Repository to install and update Forja.</summary>
+    <platform>all</platform>
+    <license>GPL-3.0-or-later</license>
+    <assets>
+      <icon>icon.png</icon>
+    </assets>
+  <path>repository.forja-1.0.0.zip</path></extension>
+</addon>
+<addon id="script.forja" name="Forja" version="1.4.0" provider-name="Forja">
+  <requires>
+    <import addon="xbmc.python" version="3.0.0" />
+  </requires>
+  <extension point="xbmc.python.script" library="default.py">
+    <provides>executable</provides>
+  </extension>
+  <extension point="xbmc.python.pluginsource" library="plugin.py" />
+  <extension point="xbmc.service" library="service.py" />
+  <extension point="xbmc.addon.metadata">
+    <summary lang="es_ES">Instalador de addons para Kodi con listas personalizables.</summary>
+    <description lang="es_ES">Instala y actualiza addons de Kodi 19 o superior desde listas JSON. Admite listas propias (por URL, archivo o importando un repositorio) y cambiar entre ellas. Verifica las descargas con SHA-256, guarda copias de seguridad e instala las dependencias.</description>
+    <summary lang="en_GB">Add-on installer for Kodi with customisable lists.</summary>
+    <description lang="en_GB">Installs and updates add-ons on Kodi 19 or later from JSON lists. Supports custom lists and switching between them.</description>
+    <disclaimer lang="es_ES">Forja no incluye ni distribuye contenido. Instala solo addons de fuentes en las que confíes.</disclaimer>
+    <language>es</language>
+    <platform>all</platform>
+    <license>GPL-3.0-or-later</license>
+    <news>
+1.4.0: Elige entre tres interfaces, iconos propios, instalación sin diálogos de Kodi, más estabilidad y compatibilidad con Kodi 22 Piers.
+1.3.3: Fixes.
+1.3.2: Prueba.
+1.3.1: Prueba.
+1.3.0: Clasificación.
+1.2.0: Limpieza
+1.1.0: Limpieza
+1.0.0: Test</news>
+    <assets>
+      <icon>icon.png</icon>
+      <fanart>fanart.jpg</fanart>
+    </assets>
+  <path>script.forja-1.4.0.zip</path></extension>
+</addon>
+</addons>

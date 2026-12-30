@@ -1,6 +1,5 @@
 {
-  "version": "1.3.3",
-  "sha256": "c4a0edf647c1d8fefa97243dce5ececf080e87e4d3af4942d7f683e31fb862eb",
-  "contenido_sha256": "1b592658aff938abcc90104e4bab3e7ab2a56e75baa8a26c2f21ca8ae9ab3087",
-  "notas": "Fixes."
+  "version": "1.4.0",
+  "sha256": "243b6eedb7694d7cddc1f356bcc3649728cb34970bbbf6a24e2633aa30d06444",
+  "notas": "Nueva versión de Forja."
 }
