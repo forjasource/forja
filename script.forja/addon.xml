@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="script.forja" name="Forja" version="1.3.3" provider-name="Forja">
+<addon id="script.forja" name="Forja" version="1.4.0" provider-name="Forja">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
   <extension point="xbmc.python.script" library="default.py">
     <provides>executable</provides>
   </extension>
+  <extension point="xbmc.python.pluginsource" library="plugin.py"/>
   <extension point="xbmc.service" library="service.py"/>
   <extension point="xbmc.addon.metadata">
     <summary lang="es_ES">Instalador de addons para Kodi con listas personalizables.</summary>
@@ -17,6 +18,7 @@
     <platform>all</platform>
     <license>GPL-3.0-or-later</license>
     <news>
+1.4.0: Elige entre tres interfaces, iconos propios, instalación sin diálogos de Kodi, más estabilidad y compatibilidad con Kodi 22 Piers.
 1.3.3: Fixes.
 1.3.2: Prueba.
 1.3.1: Prueba.

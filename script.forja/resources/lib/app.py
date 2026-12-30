@@ -1,9 +1,11 @@
 import xbmc
 import xbmcgui
 
+import sys
 import time
 
 from . import const, red, repos, sistema, tops, versiones
+from . import iconos
 from .catalogo import ICONO_DEFECTO, Lista
 from .descripciones import Descripciones
 from .instalador import Instalador, Progreso
@@ -29,6 +31,18 @@ class App:
         self.top = tops.cargar_cache()
 
     def cargar(self):
+        meta = self.gestor.estado['listas'].get(const.ID_DEFECTO) or {}
+        if not meta.get('actualizada'):
+            espera = not sys.argv[0].startswith('plugin://')
+            if espera:
+                xbmc.executebuiltin('ActivateWindow(busydialognocancel)')
+            try:
+                bajada = self.gestor.asegurar_descargada()
+            finally:
+                if espera:
+                    xbmc.executebuiltin('Dialog.Close(busydialognocancel)')
+            if not bajada:
+                sistema.notificar(const.NOMBRE, T('err_lista_online'), xbmcgui.NOTIFICATION_WARNING, ms=6000)
         try:
             self.lista = self.gestor.lista_activa()
         except Exception as e:
@@ -82,14 +96,14 @@ class App:
             return versiones.version_conocida(e, detectada)
         return self.version_repo.get(e.id) or detectada or versiones.cache_remota(e) or e.version
 
-    def comprobar_repos(self, forzar=False, solo=None):
+    def comprobar_repos(self, forzar=False, solo=None, solo_cache=False):
         cambios = False
         ahora = time.time()
         for e in self.entradas:
             if solo is not None and e.id != solo:
                 continue
             if e.tipo == 'zip':
-                if (e.addon_xml or versiones.tiene_plantilla(e)) and e.id in self.instalados:
+                if not solo_cache and (e.addon_xml or versiones.tiene_plantilla(e)) and e.id in self.instalados:
                     antes = versiones.version_conocida(e)
                     versiones.remota(e, forzar=forzar)
                     cambios = cambios or versiones.version_conocida(e) != antes
@@ -102,7 +116,9 @@ class App:
             visto = self._repos_vistos.get(rid)
             if visto is None or forzar or ahora - visto[0] > 1800:
                 try:
-                    visto = (ahora, repos.versiones(rid), bool(repos.indices_inseguros(rid)))
+                    visto = (ahora, repos.versiones(rid, solo_cache), bool(repos.indices_inseguros(rid)))
+                    if solo_cache:
+                        visto = (0,) + visto[1:]
                 except Exception as exc:
                     log('Versiones de %s: %r' % (rid, exc))
                     visto = (ahora, {}, False)
@@ -147,10 +163,10 @@ class App:
         if e.tipo == 'kodi':
             rama = const.RAMAS_KODI.get(version_kodi(), 'omega')
             return 'https://mirrors.kodi.tv/addons/%s/%s/icon.png' % (rama, e.id)
-        return self.lista.icono_categoria(e.categoria)
+        return iconos.arte(self.lista.icono_categoria(e.categoria))
 
     def icono_respaldo(self, e):
-        return self.lista.icono_categoria(e.categoria) or ICONO_DEFECTO
+        return iconos.arte(self.lista.icono_categoria(e.categoria) or ICONO_DEFECTO)
 
     def origen_texto(self, e, corto=False):
         if e.tipo == 'zip':
@@ -198,27 +214,27 @@ class App:
         ents = self.entradas
         n_inst = sum(1 for e in ents if e.id in self.instalados)
         n_act = sum(1 for e in ents if self.estado(e)[0] == 'actualizable')
-        out = [{'id': CAT_TODOS, 'nombre': T('c_todos'), 'total': len(ents), 'icono': 'DefaultAddonsSearch.png'}]
+        out = [{'id': CAT_TODOS, 'nombre': T('c_todos'), 'total': len(ents), 'icono': iconos.ruta('todos')}]
         n_top = len(self.top_pares())
         if n_top:
             out.append({'id': CAT_TOP, 'nombre': T('c_top', periodo=tops.periodo(self.top)), 'total': n_top,
-                        'icono': 'DefaultAddonsRecentlyUpdated.png'})
+                        'icono': iconos.ruta('top')})
         n_packs = len(self.lista.packs)
         if n_packs:
             out.append({'id': CAT_PACKS, 'nombre': T('c_packs'), 'total': n_packs,
-                        'icono': 'DefaultAddonsInstalled.png'})
+                        'icono': iconos.ruta('packs')})
         out.append({'id': CAT_INSTALADOS, 'nombre': T('c_instalados'), 'total': n_inst,
-                    'icono': 'DefaultAddonsInstalled.png'})
+                    'icono': iconos.ruta('instalados')})
         if n_act:
             out.append({'id': CAT_ACTUALIZAR, 'nombre': T('c_actualizaciones'), 'total': n_act,
-                        'icono': 'DefaultAddonsUpdates.png'})
+                        'icono': iconos.ruta('actualizar')})
         cuenta = {}
         for e in ents:
             cuenta[e.categoria] = cuenta.get(e.categoria, 0) + 1
         for c in self.lista.categorias:
             if cuenta.get(c['id']):
                 out.append({'id': c['id'], 'nombre': c['nombre'], 'total': cuenta[c['id']],
-                            'icono': c.get('icono') or ICONO_DEFECTO})
+                            'icono': iconos.arte(c.get('icono') or self.lista.icono_categoria(c['id']))})
         return out
 
     def etiqueta_filtro(self):
@@ -463,15 +479,18 @@ class App:
         if clave in ('instalar', 'actualizar', 'reinstalar'):
             return self.instalar(e)
         if clave == 'activar':
-            sistema.habilitar(e.id, True)
+            ok = sistema.habilitar(e.id, True)
             self.refrescar_instalados()
-            sistema.notificar(e.nombre, T('activado'))
-            return True
+            sistema.notificar(e.nombre, T('activado') if ok else T('err_cambiar_estado'))
+            return ok
         if clave == 'desactivar':
-            sistema.habilitar(e.id, False)
+            if e.id == const.ID:
+                xbmcgui.Dialog().ok(e.nombre, T('err_propio'))
+                return False
+            ok = sistema.habilitar(e.id, False)
             self.refrescar_instalados()
-            sistema.notificar(e.nombre, T('desactivado'))
-            return True
+            sistema.notificar(e.nombre, T('desactivado') if ok else T('err_cambiar_estado'))
+            return ok
         if clave == 'abrir':
             sistema.abrir(e.id)
             return False
@@ -480,7 +499,8 @@ class App:
             return False
         if clave == 'usar_skin':
             if xbmcgui.Dialog().yesno(e.nombre, T('skin_conf'), nolabel=T('cancelar'), yeslabel=T('si')):
-                sistema.usar_skin(e.id)
+                if not sistema.usar_skin(e.id):
+                    xbmcgui.Dialog().ok(e.nombre, T('err_cambiar_estado'))
             return False
         if clave == 'buscar_act':
             return self.buscar_actualizacion(e)
@@ -539,10 +559,16 @@ class App:
 
     def menu_contextual(self, e):
         ops = self.menu_acciones(e)
-        i = xbmcgui.Dialog().contextmenu([t for _, t in ops])
+        items = [iconos.item(t, iconos.ACCIONES.get(c, 'addon')) for c, t in ops]
+        i = xbmcgui.Dialog().select(self.nombre_visible(e), items, useDetails=True)
         if i < 0:
             return False
         return self.ejecutar(e, ops[i][0])
+
+    def pulsar(self, e):
+        if self.estado(e)[0] == 'no_instalado':
+            return self.ejecutar(e, self.accion_principal(e)[0])
+        return self.menu_contextual(e)
 
     def mostrar_info(self, e, descripcion=None):
         est, info = self.estado(e)

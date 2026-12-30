@@ -45,11 +45,11 @@ msgstr "Moderna: pantalla completa. Clásica: cuadros de diálogo."
 
 msgctxt "#30012"
 msgid "Modern"
-msgstr "Moderna"
+msgstr "Completa"
 
 msgctxt "#30013"
 msgid "Classic"
-msgstr "Clásica"
+msgstr "Básica (cuadros de diálogo)"
 
 msgctxt "#30014"
 msgid "Ask for confirmation before installing"
@@ -186,3 +186,11 @@ msgstr "Mostrar el top mensual de Mundo Kodi"
 msgctxt "#30072"
 msgid "Adds a category with the best addons of the month, read from mundokodi.com."
 msgstr "Añade una categoría con los mejores addons del mes, leída de mundokodi.com."
+
+msgctxt "#30080"
+msgid "Normal (like any add-on)"
+msgstr "Normal (como un addon)"
+
+msgctxt "#30081"
+msgid "Choose the interface again"
+msgstr "Volver a elegir la interfaz"

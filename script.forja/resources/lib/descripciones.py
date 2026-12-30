@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import os
+import threading
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -113,6 +114,7 @@ class Descripciones:
         self._fallos = {}
         self._indices = {}
         self._urls = {}
+        self._candado = threading.Lock()
 
     def _local(self, info):
         ruta = _ruta_real((info or {}).get('path') or '')
@@ -147,12 +149,13 @@ class Descripciones:
         return d['t'] if d else ''
 
     def _guardar(self, e, datos):
-        self._cache[e.id] = {'v': e.version or '', 't': datos['t'], 'r': datos['r'], 'ver': datos.get('v', ''),
-                            'f': time.time()}
-        try:
-            escribir_json(ARCHIVO_CACHE, self._cache)
-        except Exception as exc:
-            log('No se pudo guardar la caché de descripciones: %r' % exc)
+        with self._candado:
+            self._cache[e.id] = {'v': e.version or '', 't': datos['t'], 'r': datos['r'], 'ver': datos.get('v', ''),
+                                'f': time.time()}
+            try:
+                escribir_json(ARCHIVO_CACHE, self._cache)
+            except Exception as exc:
+                log('No se pudo guardar la caché de descripciones: %r' % exc)
 
     def resolver_datos(self, e, info=None, necesita_deps=False):
         datos = self._datos_rapido(e, info)

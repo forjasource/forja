@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import os
 import re
 import socket
@@ -77,6 +78,8 @@ def _traducir(exc, url):
         return ErrorSinConexion(T('err_timeout'))
     if isinstance(exc, urllib.error.URLError):
         return ErrorSinConexion(T('err_conexion', motivo=str(getattr(exc, 'reason', exc))[:120]))
+    if isinstance(exc, (ConnectionError, http.client.HTTPException, ssl.SSLError)):
+        return ErrorSinConexion(T('err_conexion', motivo=str(exc)[:120]))
     return ErrorRed(str(exc)[:160])
 
 
@@ -114,17 +117,22 @@ def huella_remota(url):
         return _HUELLAS[url]
     base = url.split('?')[0].split('#')[0]
     res = (None, '')
+    sin_red = False
     for sufijo, tipo, rx in (('.sha256', 'sha256', _RX_SHA256), ('.sha256sum', 'sha256', _RX_SHA256),
                              ('.md5', 'md5', _RX_MD5)):
         try:
             datos, _, _ = get_bytes(base + sufijo, limite=2048, timeout=8)
+        except ErrorSinConexion:
+            sin_red = True
+            continue
         except Exception:
             continue
         m = rx.match(datos.decode('utf-8', 'replace')) if datos else None
         if m:
             res = (tipo, m.group(1).lower())
             break
-    _HUELLAS[url] = res
+    if res[0] or not sin_red:
+        _HUELLAS[url] = res
     return res
 
 
@@ -144,7 +152,21 @@ def get_texto(url, **kw):
     return (datos.decode('utf-8-sig', 'replace') if datos is not None else None), etag, mod
 
 
-def descargar(url, destino, sha256=None, progreso=None, cancelado=None, md5=None):
+def descargar(url, destino, sha256=None, progreso=None, cancelado=None, md5=None, intentos=3):
+    for n in range(intentos):
+        try:
+            return _descargar(url, destino, sha256, progreso, cancelado, md5)
+        except ErrorSinConexion as e:
+            if n == intentos - 1:
+                raise
+            log('Descarga interrumpida, reintento %d: %s' % (n + 1, e))
+            for _ in range(10 * (n + 1)):
+                if cancelado and cancelado():
+                    raise Cancelado()
+                time.sleep(0.2)
+
+
+def _descargar(url, destino, sha256, progreso, cancelado, md5):
     url = validar_url(normalizar_url(url))
     asegurar_dir(os.path.dirname(destino))
     parcial = destino + '.part'
@@ -172,6 +194,8 @@ def descargar(url, destino, sha256=None, progreso=None, cancelado=None, md5=None
                     raise ErrorRed(T('err_demasiado_grande'))
                 if progreso:
                     progreso(hecho, total, hecho / max(time.time() - t0, 0.001))
+            if total and hecho < total:
+                raise ErrorSinConexion(T('err_incompleta'))
     except (Cancelado, ErrorRed):
         _quitar(parcial)
         raise

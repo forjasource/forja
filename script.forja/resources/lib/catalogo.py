@@ -180,6 +180,8 @@ class Lista:
         cats = datos.get('categorias') or datos.get('categories') or []
         if isinstance(cats, dict):
             cats = [{'id': k, 'nombre': v} if isinstance(v, str) else dict(v, id=k) for k, v in cats.items()]
+        if not isinstance(cats, list):
+            cats = []
         por_clave = {}
         for c in cats:
             if isinstance(c, str):
@@ -255,6 +257,8 @@ class Lista:
             et = _tomar(d, 'etiquetas', [])
             if isinstance(et, str):
                 et = [x.strip() for x in et.split(',')]
+            elif not isinstance(et, list):
+                et = []
             e.etiquetas = [_texto(x, 30) for x in et if _texto(x)][:12]
             rep = _tomar(d, 'repositorio')
             if isinstance(rep, str) and rep:
@@ -268,10 +272,12 @@ class Lista:
                 e.repositorio = None
             lista.entradas.append(e)
 
-        for i, p in enumerate(datos.get('packs') or [], 1):
+        packs = datos.get('packs')
+        for i, p in enumerate(packs if isinstance(packs, list) else [], 1):
             if not isinstance(p, dict):
                 continue
-            ids = [_texto(x, 120) for x in (p.get('addons') or []) if isinstance(x, str)]
+            suyos = p.get('addons')
+            ids = [_texto(x, 120) for x in (suyos if isinstance(suyos, list) else []) if isinstance(x, str)]
             nombre = _texto(p.get('nombre') or p.get('name'), 60)
             if not nombre or not ids:
                 avisos.append('Pack %d ignorado: sin nombre o sin addons.' % i)

@@ -7,6 +7,8 @@ import xbmcgui
 
 from . import const, copias, gestion, sistema, versiones
 from .app import CAT_PACKS, CAT_TODOS
+from .listas import GestorListas
+from . import iconos
 from .util import T, ajuste, log
 
 ACTION_PREVIOUS_MENU, ACTION_NAV_BACK, ACTION_CONTEXT_MENU, ACTION_SHOW_INFO = 10, 92, 117, 11
@@ -42,6 +44,28 @@ class VentanaForja(xbmcgui.WindowXML):
         self._firma = None
         self._tarjetas = {}
         self._desc_pos = -1
+        self.reabrir = False
+        self.fallo = False
+
+    def _foco(self):
+        try:
+            return self.getFocusId()
+        except RuntimeError:
+            return 0
+
+    def _refrescar_cuando_libre(self, preparar=None):
+        mon = xbmc.Monitor()
+        while not self._cerrando:
+            if not self._ocupado:
+                with self._lock:
+                    if not self._ocupado and not self._cerrando:
+                        if preparar:
+                            preparar()
+                        self._refrescar_todo(mantener=True)
+                        return True
+            if mon.waitForAbort(0.3):
+                break
+        return False
 
     def onInit(self):
         if self._iniciada:
@@ -54,6 +78,11 @@ class VentanaForja(xbmcgui.WindowXML):
         try:
             self.app.cargar()
             self._refrescar_todo()
+        except Exception as e:
+            log('La interfaz completa no pudo cargar: %r' % e, xbmc.LOGERROR)
+            self.fallo = True
+            self.close()
+            return
         finally:
             self.setProperty('Forja.Cargando', '')
         self.setFocusId(ID_PANEL if self._visibles else ID_CATEGORIAS)
@@ -111,7 +140,7 @@ class VentanaForja(xbmcgui.WindowXML):
             self._visibles = app.packs_visibles()
             for p in self._visibles:
                 li = xbmcgui.ListItem(p['nombre'], T('pack_desc', n=len(p['addons'])))
-                li.setArt({'thumb': p['icono'], 'icon': p['icono']})
+                li.setArt({'thumb': iconos.arte(p['icono']), 'icon': iconos.arte(p['icono'])})
                 li.setProperty('tipo_item', 'pack')
                 li.setProperty('estado', 'pack')
                 li.setProperty('estado_texto', T('e_pack'))
@@ -175,12 +204,12 @@ class VentanaForja(xbmcgui.WindowXML):
             if mon.waitForAbort(0.15):
                 break
             try:
-                if self._modo_packs or self.getFocusId() != ID_PANEL:
+                if self._modo_packs or self._foco() != ID_PANEL:
                     candidato = -1
                     continue
                 pos = self.getControl(ID_PANEL).getSelectedPosition()
             except Exception:
-                break
+                continue
             if pos == self._desc_pos or not (0 <= pos < len(self._visibles)):
                 candidato = -1
                 continue
@@ -228,19 +257,22 @@ class VentanaForja(xbmcgui.WindowXML):
             if mon.waitForAbort(0.12):
                 break
             try:
-                if self.getFocusId() != ID_CATEGORIAS:
+                if self._foco() != ID_CATEGORIAS:
                     candidato = None
                     continue
                 pos = self.getControl(ID_CATEGORIAS).getSelectedPosition()
             except Exception:
-                break
+                continue
             if pos == self._cat_aplicada or not (0 <= pos < len(self._cats)):
                 candidato = None
                 continue
             if pos != candidato:
                 candidato, desde = pos, time.time()
             elif time.time() - desde > 0.22:
-                self._aplicar_categoria(pos)
+                try:
+                    self._aplicar_categoria(pos)
+                except Exception as e:
+                    log('Cambio de categoría: %r' % e)
                 candidato = None
 
     def _aplicar_categoria(self, pos):
@@ -257,17 +289,15 @@ class VentanaForja(xbmcgui.WindowXML):
 
     def _actualizar_top(self):
         try:
-            if self.app.actualizar_top() and not self._cerrando:
-                with self._lock:
-                    self._refrescar_todo(mantener=True)
+            if self.app.actualizar_top():
+                self._refrescar_cuando_libre()
         except Exception as e:
             log('Top de Mundo Kodi: %r' % e)
 
     def _comprobar_repos(self):
         try:
-            if self.app.comprobar_repos() and not self._cerrando:
-                with self._lock:
-                    self._refrescar_todo(mantener=True)
+            if self.app.comprobar_repos():
+                self._refrescar_cuando_libre()
         except Exception as e:
             log('Comprobación de repositorios: %r' % e)
 
@@ -300,20 +330,22 @@ class VentanaForja(xbmcgui.WindowXML):
 
     def _actualizar_segundo_plano(self):
         try:
-            pend = self.app.gestor.pendientes(6)
-            if not pend:
-                return
+            gestor = GestorListas()
             cambios = 0
-            for lid in pend:
+            for lid in gestor.pendientes(max(1, ajuste('horas_actualizar_listas', 24))):
+                if self._cerrando:
+                    return
                 try:
-                    if self.app.gestor.actualizar(lid) == 'actualizada':
+                    if gestor.actualizar(lid) == 'actualizada':
                         cambios += 1
                 except Exception as e:
                     log('Actualización silenciosa de %s: %r' % (lid, e))
-            if cambios and not self._cerrando:
-                self.app.gestor._cache.clear()
+
+            def preparar():
+                self.app.gestor.recargar()
                 self.app.cargar()
-                self._refrescar_todo(mantener=True)
+
+            if cambios and self._refrescar_cuando_libre(preparar):
                 sistema.notificar(const.NOMBRE, T('act_listas_ok', n=cambios), ms=3000)
         except Exception as e:
             log('Actualización en segundo plano: %r' % e)
@@ -322,7 +354,7 @@ class VentanaForja(xbmcgui.WindowXML):
         aid = action.getId()
         try:
             if aid in (ACTION_PREVIOUS_MENU, ACTION_NAV_BACK):
-                if self.getFocusId() in IDS_LATERAL:
+                if self._foco() in IDS_LATERAL:
                     self.setFocusId(ID_PANEL)
                     return
                 if self.app.busqueda:
@@ -331,7 +363,7 @@ class VentanaForja(xbmcgui.WindowXML):
                     return
                 self.close()
                 return
-            if aid == ACTION_CONTEXT_MENU and self.getFocusId() == ID_PANEL:
+            if aid == ACTION_CONTEXT_MENU and self._foco() == ID_PANEL:
                 self._ocupado = True
                 try:
                     self._menu_tarjeta()
@@ -339,7 +371,7 @@ class VentanaForja(xbmcgui.WindowXML):
                     self._firma = self._firma_actual()
                     self._ocupado = False
                 return
-            if aid == ACTION_SHOW_INFO and self.getFocusId() == ID_PANEL:
+            if aid == ACTION_SHOW_INFO and self._foco() == ID_PANEL:
                 self._info()
                 return
         except Exception as e:
@@ -380,13 +412,16 @@ class VentanaForja(xbmcgui.WindowXML):
                 self.setProperty('Forja.Cargando', '1')
                 try:
                     self.app.actualizar_listas()
-                    self.app.gestor._cache.clear()
                     self._recargar()
                 finally:
                     self.setProperty('Forja.Cargando', '')
             elif cid == ID_B_AJUSTES:
                 const.ADDON.openSettings()
-                self._recargar()
+                if ajuste('modo_ui', 0) != 0:
+                    self.reabrir = True
+                    self.close()
+                else:
+                    self._recargar()
             elif cid == ID_B_LOTE:
                 self._lote()
             elif cid == ID_B_COPIAS:
@@ -418,9 +453,10 @@ class VentanaForja(xbmcgui.WindowXML):
         xbmcgui.Dialog().ok(const.NOMBRE, T('err_inesperado', detalle=str(e)[:120]))
 
     def _recargar(self):
-        self.app.gestor._cache.clear()
-        self.app.cargar()
-        self._refrescar_todo()
+        with self._lock:
+            self.app.gestor.recargar()
+            self.app.cargar()
+            self._refrescar_todo()
 
     def _tras_cambio(self):
         self.app.refrescar_instalados()
@@ -487,8 +523,11 @@ def ejecutar(app):
         v.app = app
         v.doModal()
         v._cerrando = True
+        if v.reabrir:
+            xbmc.executebuiltin('RunScript(%s,abrir)' % const.ID)
+        bien = not v.fallo
         del v
-        return True
+        return bien
     except Exception as e:
         log('No se pudo abrir la interfaz moderna: %r' % e, xbmc.LOGERROR)
         return False

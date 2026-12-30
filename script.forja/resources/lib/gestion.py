@@ -3,6 +3,7 @@ import contextlib
 import xbmc
 import xbmcgui
 
+from . import iconos
 from . import const, red, sistema
 from .catalogo import ErrorCatalogo
 from .util import T, log
@@ -25,7 +26,7 @@ def _texto(titulo, defecto=''):
 
 def _item(label, label2='', icono='DefaultAddonsInstalled.png'):
     li = xbmcgui.ListItem(label, label2)
-    li.setArt({'icon': icono, 'thumb': icono})
+    li.setArt({'icon': iconos.arte(icono), 'thumb': iconos.arte(icono)})
     return li
 
 
@@ -49,7 +50,7 @@ def elegir_lista(app):
         activa = app.gestor.id_activa == const.ID_TODAS
         if activa:
             pre = len(items)
-        total = len({e.id for lid in app.gestor.estado['orden'] for e in app.gestor.cargar(lid).entradas})
+        total = len({e.id for lista in app.gestor.listas_legibles() for e in lista.entradas})
         items.append(_item(('● ' if activa else '   ') + T('todas_las_listas'),
                            T('todas_desc', n=total), 'DefaultAddonsSearch.png'))
         ids.append(const.ID_TODAS)

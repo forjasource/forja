@@ -3,10 +3,11 @@ import hashlib
 import io
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 
-from . import red, sistema
-from .util import T, log, version_kodi, version_mayor
+from . import const, red, sistema
+from .util import T, escribir_json, leer_json, log, version_kodi, version_mayor
 
 TAM_MAX_INDICE = 12 * 1024 * 1024
 TAM_MAX_DESCOMPRIMIDO = 80 * 1024 * 1024
@@ -36,6 +37,15 @@ def indices_de_raiz(raiz):
             urls.append(((info.text or '').strip(), (info.get('compressed') or '').lower() == 'true',
                          ((chk.text or '').strip() if chk is not None else '')))
     return urls
+
+
+def directorios(raiz):
+    kodi = '%d.0.0' % version_kodi()
+    datos = {}
+    for d in raiz.findall("extension[@point='xbmc.addon.repository']/dir"):
+        if _aplica(d, kodi):
+            datos[(d.findtext('info') or '').strip()] = (d.findtext('datadir') or '').strip()
+    return [(u, c, k, datos.get(u, '')) for u, c, k in indices_de_raiz(raiz)]
 
 
 def _indices(repo_id):
@@ -81,7 +91,9 @@ def _verificar_checksum(bruto, datos, url_checksum):
     for blob in (bruto, datos):
         if _resumen(alg, blob) == esperado:
             return
-    raise red.ErrorRed(T('err_checksum_indice'))
+    if not url_checksum.lower().startswith('https://'):
+        raise red.ErrorRed(T('err_checksum_indice'))
+    log('El checksum de %s no coincide; Kodi solo lo usa para detectar cambios.' % url_checksum)
 
 
 def leer_indice(url, comprimido=False, url_checksum='', timeout=15):
@@ -99,7 +111,15 @@ def leer_indice(url, comprimido=False, url_checksum='', timeout=15):
     return datos
 
 
-def versiones(repo_id):
+def versiones(repo_id, solo_cache=False):
+    ruta = os.path.join(const.PERFIL, 'repos_cache.json')
+    cache = leer_json(ruta, {})
+    cache = cache if isinstance(cache, dict) else {}
+    previo = cache.get(repo_id)
+    if previo and (solo_cache or time.time() - previo[0] < 3600):
+        return previo[1]
+    if solo_cache:
+        return {}
     out = {}
     for url, comprimido, chk in _indices(repo_id):
         try:
@@ -111,4 +131,10 @@ def versiones(repo_id):
             aid, ver = a.get('id'), a.get('version', '')
             if aid and (aid not in out or version_mayor(ver, out[aid])):
                 out[aid] = ver
+    if out:
+        cache[repo_id] = [time.time(), out]
+        try:
+            escribir_json(ruta, cache)
+        except OSError as e:
+            log('No se pudo guardar la caché de repos: %s' % e)
     return out

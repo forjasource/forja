@@ -1,3 +1,4 @@
+import errno
 import os
 import re
 import shutil
@@ -9,8 +10,28 @@ import zipfile
 import xbmc
 import xbmcgui
 
+from .directo import Buscador
 from . import const, red, sistema, versiones
 from .util import T, ajuste, asegurar_dir, borrar_arbol, log, log_error, tam_legible, version_mayor
+
+
+def _mover(origen, destino):
+    for intento in range(6):
+        try:
+            os.rename(origen, destino)
+            return
+        except OSError as e:
+            if e.errno == errno.EXDEV:
+                break
+            if intento == 5:
+                raise ErrorInstalacion(T('err_en_uso'))
+            xbmc.sleep(500)
+    try:
+        shutil.copytree(origen, destino)
+    except (OSError, shutil.Error):
+        borrar_arbol(destino)
+        raise
+    borrar_arbol(origen)
 
 
 class Resultado:
@@ -48,11 +69,24 @@ class Progreso:
             self.abierto = False
 
 
+class Silencioso:
+
+    def actualizar(self, pct, mensaje=''):
+        pass
+
+    def cancelado(self):
+        return xbmc.Monitor().abortRequested()
+
+    def cerrar(self):
+        pass
+
+
 class Instalador:
     def __init__(self, catalogo=None):
         self.catalogo = catalogo
         self._profundidad = 0
         self.nuevas_deps = []
+        self.buscador = Buscador()
 
     def instalar(self, entrada, progreso=None, tramo=(0, 100), actualizar=False):
         propio = progreso is None
@@ -73,6 +107,8 @@ class Instalador:
         return res
 
     def desinstalar(self, addon_id, borrar_datos=False, copia=None):
+        if addon_id == const.ID:
+            return Resultado(False, T('err_propio'))
         info = sistema.instalados().get(addon_id)
         if not info:
             return Resultado(False, T('err_no_instalado'))
@@ -86,10 +122,13 @@ class Instalador:
             else:
                 self._guardar_copia(addon_id, info['path'], info.get('version', ''), mover=True,
                                     forzar=bool(copia))
-        except OSError as e:
-            return Resultado(False, T('err_borrar', detalle=str(e)))
+        except (OSError, shutil.Error, ErrorInstalacion) as e:
+            sistema.habilitar(addon_id, True)
+            return Resultado(False, T('err_borrar', detalle=str(e)[:120]))
+        if os.path.isfile(os.path.join(info['path'], 'addon.xml')):
+            return Resultado(False, T('err_desinst_sigue'))
         if borrar_datos:
-            datos = os.path.join(os.path.dirname(const.PERFIL), addon_id)
+            datos = os.path.join(os.path.dirname(const.PERFIL.rstrip('/\\')), addon_id)
             borrar_arbol(datos)
         sistema.actualizar_locales()
         sistema.esperar(lambda: sistema.detalles(addon_id) is None, 15)
@@ -109,13 +148,20 @@ class Instalador:
         try:
             shutil.copytree(ruta_copia, tmp)
             final = os.path.join(const.DIR_ADDONS, addon_id)
+            guardada = None
             if os.path.isdir(final):
                 sistema.habilitar(addon_id, False)
                 xbmc.sleep(400)
-                self._guardar_copia(addon_id, final, (previo or {}).get('version', ''), mover=True, forzar=True,
-                                    podar=False)
-            shutil.move(tmp, final)
-        except (OSError, shutil.Error) as e:
+                guardada = self._guardar_copia(addon_id, final, (previo or {}).get('version', ''), mover=True,
+                                               forzar=True, podar=False)
+            try:
+                _mover(tmp, final)
+            except Exception:
+                if guardada:
+                    borrar_arbol(final)
+                    _mover(guardada, final)
+                raise
+        except (OSError, shutil.Error, ErrorInstalacion) as e:
             return Resultado(False, T('err_restaurar', detalle=str(e)[:120]))
         finally:
             borrar_arbol(tmp)
@@ -136,7 +182,8 @@ class Instalador:
             self._asegurar_repositorio(e.repositorio, prog, tramo)
         if e.tipo == 'zip':
             return self._instalar_zip(e, prog, tramo)
-        return self._instalar_desde_kodi(e.id, e.nombre, prog, tramo, actualizar)
+        return self._instalar_desde_kodi(e.id, e.nombre, prog, tramo, actualizar,
+                                         (e.repositorio or {}).get('id'))
 
     def _asegurar_repositorio(self, rep, prog, tramo):
         previo = sistema.detalles(rep['id'])
@@ -153,7 +200,6 @@ class Instalador:
             raise ErrorInstalacion(r.mensaje)
         sistema.habilitar(rep['id'], True)
         sistema.actualizar_repositorios()
-        xbmc.sleep(4000)
 
     def _pedir_a_kodi(self, addon_id, prog, version_previa=None, intentos=3):
         for n in range(intentos):
@@ -172,9 +218,25 @@ class Instalador:
                 return True
         return False
 
-    def _instalar_desde_kodi(self, addon_id, nombre, prog, tramo, actualizar=False):
+    def _directo(self, addon_id, nombre, prog, tramo, preferido=None, previo=None):
+        hallado = self.buscador.buscar(addon_id, preferido)
+        if not hallado:
+            return None
+        version, url = hallado
+        if previo and not version_mayor(version, previo['version']):
+            if not previo['enabled']:
+                sistema.habilitar(addon_id, True)
+            self._dependencias(previo['path'], prog, tramo)
+            return Resultado(True, T('sin_novedades', nombre=nombre), version=previo['version'])
+        return self._instalar_zip(Entrada_Minima(addon_id, nombre, url), prog, tramo)
+
+    def _instalar_desde_kodi(self, addon_id, nombre, prog, tramo, actualizar=False, preferido=None):
         sub = (self._pct(tramo, 0.8), self._pct(tramo, 0.98))
         previo = sistema.detalles(addon_id)
+        if not previo or actualizar:
+            directo = self._directo(addon_id, nombre, prog, tramo, preferido, previo)
+            if directo is not None:
+                return directo
         if previo and not actualizar:
             prog.actualizar(self._pct(tramo, 0.3), T('prog_buscando_act'))
             sistema.actualizar_repositorios()
@@ -187,7 +249,7 @@ class Instalador:
             sistema.actualizar_repositorios()
             xbmc.sleep(3000)
             prog.actualizar(self._pct(tramo, 0.3), T('prog_desde_kodi', nombre=nombre))
-            self._pedir_a_kodi(addon_id, prog, version_previa=previo['version'], intentos=2)
+            self._pedir_a_kodi(addon_id, prog, version_previa=previo['version'], intentos=1)
             nuevo = sistema.detalles(addon_id) or previo
             if version_mayor(nuevo['version'], previo['version']):
                 self._dependencias(nuevo['path'], prog, tramo)
@@ -196,7 +258,7 @@ class Instalador:
                                  version=nuevo['version'])
             return Resultado(True, T('sin_novedades', nombre=nombre), version=previo['version'])
         prog.actualizar(self._pct(tramo, 0.1), T('prog_desde_kodi', nombre=nombre))
-        if not self._pedir_a_kodi(addon_id, prog):
+        if not self._pedir_a_kodi(addon_id, prog, intentos=1):
             if prog.cancelado():
                 raise red.Cancelado()
             return Resultado(False, T('err_no_en_repos', nombre=nombre))
@@ -235,7 +297,7 @@ class Instalador:
             prog.actualizar(self._pct(tramo, 0.62), T('prog_verificando') if (sha or md5) else T('prog_leyendo_zip'))
             carpeta, version = self._validar_zip(destino, e.id)
             prog.actualizar(self._pct(tramo, 0.72), T('prog_extrayendo'))
-            ruta_final = self._desplegar(destino, e.id, carpeta, version, getattr(e, 'copia_previa', True))
+            ruta_final = self._desplegar(destino, e.id, carpeta)
             prog.actualizar(self._pct(tramo, 0.84), T('prog_registrando'))
             sistema.actualizar_locales()
             sistema.esperar(lambda: (sistema.detalles(e.id) or {}).get('version') == version, 20, prog.cancelado)
@@ -251,6 +313,8 @@ class Instalador:
                 if sistema.habilitar(e.id, True):
                     break
                 xbmc.sleep(500)
+            else:
+                return Resultado(False, T('err_no_activado'), version=version)
             prog.actualizar(self._pct(tramo, 1.0), T('prog_listo'))
             msg = T('instalado_ok', nombre=e.nombre)
             if deps_mal:
@@ -296,34 +360,42 @@ class Instalador:
                 raise ErrorInstalacion(T('err_zip_id', esperado=addon_id, hallado=raiz.get('id')))
             return carpeta, raiz.get('version', '')
 
-    def _desplegar(self, ruta_zip, addon_id, carpeta, version, copia_previa=True):
+    def _desplegar(self, ruta_zip, addon_id, carpeta):
         tmp = os.path.join(const.DIR_TEMP, 'ext-%s-%d' % (addon_id, int(time.time())))
         borrar_arbol(tmp)
         asegurar_dir(tmp)
+        anterior = os.path.join(tmp, '.anterior')
+        final = os.path.join(const.DIR_ADDONS, addon_id)
         try:
             with zipfile.ZipFile(ruta_zip) as z:
                 z.extractall(tmp)
             origen = os.path.join(tmp, carpeta)
-            final = os.path.join(const.DIR_ADDONS, addon_id)
             previo = sistema.instalados().get(addon_id)
             if previo and not sistema.es_de_usuario(previo):
                 raise ErrorInstalacion(T('err_addon_sistema'))
-            copia = None
-            if os.path.isdir(final):
-                if copia_previa:
-                    copia = self._guardar_copia(addon_id, final, (previo or {}).get('version', ''), mover=True)
-                else:
-                    copia = os.path.join(tmp, 'previo')
-                    shutil.move(final, copia)
+            habia = os.path.isdir(final)
+            if habia:
+                if previo and addon_id != xbmc.getSkinDir():
+                    sistema.habilitar(addon_id, False)
+                    xbmc.sleep(400)
+                _mover(final, anterior)
             try:
-                shutil.move(origen, final)
+                _mover(origen, final)
             except Exception:
-                if copia and os.path.isdir(copia) and not os.path.isdir(final):
-                    shutil.move(copia, final)
+                if habia:
+                    borrar_arbol(final)
+                    _mover(anterior, final)
+                    sistema.habilitar(addon_id, True)
                 raise
+            if habia:
+                try:
+                    self._guardar_copia(addon_id, anterior, (previo or {}).get('version', ''), mover=True)
+                except (OSError, shutil.Error, ErrorInstalacion) as exc:
+                    log('No se pudo guardar la copia de %s: %r' % (addon_id, exc))
             return final
         finally:
-            borrar_arbol(tmp)
+            if not os.path.isdir(anterior) or os.path.isdir(final):
+                borrar_arbol(tmp)
 
     def _guardar_copia(self, addon_id, ruta, version, mover=False, forzar=False, podar=True):
         max_copias = ajuste('copias_seguridad', 2)
@@ -336,9 +408,14 @@ class Instalador:
                 borrar_arbol(ruta)
             return None
         base = asegurar_dir(os.path.join(const.DIR_COPIAS, addon_id))
-        destino = os.path.join(base, '%s_%s' % (time.strftime('%Y%m%d-%H%M%S'), version or 'sv'))
+        version = re.sub(r'[^A-Za-z0-9.+~_-]', '', version or '') or 'sv'
+        destino = os.path.join(base, '%s_%s' % (time.strftime('%Y%m%d-%H%M%S'), version))
+        n = 2
+        while os.path.exists(destino):
+            destino = os.path.join(base, '%s_%s.%d' % (time.strftime('%Y%m%d-%H%M%S'), version, n))
+            n += 1
         if mover:
-            shutil.move(ruta, destino)
+            _mover(ruta, destino)
         else:
             shutil.copytree(ruta, destino)
         if podar:
@@ -367,7 +444,10 @@ class Instalador:
         entrada = self.catalogo.por_id(did) if self.catalogo else None
         if entrada is not None:
             return self._instalar(entrada, prog, sub, actualizar=bool(previo))
-        if self._pedir_a_kodi(did, prog, version_previa=previo['version'] if previo else None):
+        directo = self._directo(did, did, prog, sub, previo=previo)
+        if directo is not None:
+            return directo
+        if self._pedir_a_kodi(did, prog, intentos=1, version_previa=previo['version'] if previo else None):
             sistema.habilitar(did, True)
             det = sistema.detalles(did) or {}
             if det.get('path'):
@@ -378,7 +458,7 @@ class Instalador:
     def _dependencias(self, ruta_addon, prog, tramo):
         ok, mal = [], []
         requeridas = self._leer_requeridas(ruta_addon) if ruta_addon else []
-        if not requeridas or self._profundidad >= 4:
+        if not requeridas or self._profundidad >= 8:
             return ok, mal
         self._profundidad += 1
         sub = (self._pct(tramo, 0.86), self._pct(tramo, 0.96))

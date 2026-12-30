@@ -44,11 +44,11 @@ msgid "Modern: full screen. Classic: dialogs."
 msgstr ""
 
 msgctxt "#30012"
-msgid "Modern"
+msgid "Full screen"
 msgstr ""
 
 msgctxt "#30013"
-msgid "Classic"
+msgid "Basic (dialogs)"
 msgstr ""
 
 msgctxt "#30014"
@@ -185,4 +185,12 @@ msgstr ""
 
 msgctxt "#30072"
 msgid "Adds a category with the best addons of the month, read from mundokodi.com."
+msgstr ""
+
+msgctxt "#30080"
+msgid "Normal (like any add-on)"
+msgstr ""
+
+msgctxt "#30081"
+msgid "Choose the interface again"
 msgstr ""

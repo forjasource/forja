@@ -1,64 +1,86 @@
 import xbmc
 import xbmcgui
 
-from . import const, copias, gestion
-from .app import CAT_PACKS, CAT_TODOS
+from . import const, copias, gestion, iconos
+from .app import CAT_INSTALADOS, CAT_PACKS, CAT_TODOS
 from .util import T
 
 D = xbmcgui.Dialog
 
 
+def elegir(titulo, opciones, pos=-1):
+    items = [iconos.item(texto, icono, detalle) for _, icono, texto, detalle in opciones]
+    i = D().select(titulo, items, useDetails=True, preselect=pos)
+    return (i, opciones[i][0]) if i >= 0 else (-1, None)
+
+
 def ejecutar(app):
     app.cargar()
-    app.comprobar_repos()
+    app.comprobar_repos(solo_cache=True)
+    pos = 0
     while True:
-        ops = [('explorar', T('cl_explorar', n=len(app.entradas))), ('buscar', T('cl_buscar'))]
-        if app.lista.packs:
-            ops.append(('packs', T('cl_packs', n=len(app.lista.packs))))
-        ops.append(('instalados', T('cl_instalados')))
-        if app.actualizables():
-            ops.append(('act_todo', T('a_actualizar_todo', n=len(app.actualizables()))))
-        ops += [('lote', T('cl_lote')),
-                ('lista', T('cl_lista', nombre=app.nombre_lista)), ('gestionar', T('gestionar_listas')),
-                ('copias', T('cl_copias')), ('actualizar', T('cl_actualizar')), ('ajustes', T('cl_ajustes'))]
-        i = D().select('%s - %s' % (const.NOMBRE, app.nombre_lista), [t for _, t in ops])
-        if i < 0:
+        ops = [('explorar', 'todos', T('b_explorar'), T('b_explorar_d', n=len(app.entradas))),
+               ('buscar', 'buscar', T('cl_buscar'), T('b_buscar_d')),
+               ('instalados', 'instalados', T('b_mios'), T('b_mios_d'))]
+        n = len(app.actualizables())
+        if n:
+            ops.append(('act_todo', 'actualizar', T('a_actualizar_todo', n=n), ''))
+        ops.append(('mas', 'mas', T('b_mas'), T('b_mas_d')))
+        pos, clave = elegir('%s - %s' % (const.NOMBRE, app.nombre_lista), ops, pos)
+        if clave is None:
             return
-        clave = ops[i][0]
+        app.busqueda, app.categoria = '', CAT_TODOS
         if clave == 'explorar':
-            app.busqueda = ''
             _explorar(app)
         elif clave == 'buscar':
-            txt = D().input(T('buscar_titulo'), defaultt=app.busqueda, type=xbmcgui.INPUT_ALPHANUM).strip()
+            txt = D().input(T('buscar_titulo'), type=xbmcgui.INPUT_ALPHANUM).strip()
             if txt:
-                app.busqueda, app.categoria = txt, CAT_TODOS
+                app.busqueda = txt
                 _listar(app)
-                app.busqueda = ''
-        elif clave == 'packs':
-            _packs(app)
         elif clave == 'instalados':
-            app.categoria, app.busqueda = '__instalados__', ''
+            xbmc.executebuiltin('ActivateWindow(busydialognocancel)')
+            try:
+                app.comprobar_repos()
+            finally:
+                xbmc.executebuiltin('Dialog.Close(busydialognocancel)')
+            app.categoria = CAT_INSTALADOS
             _listar(app)
-            app.categoria = CAT_TODOS
         elif clave == 'act_todo':
             app.actualizar_todo()
             app.refrescar_instalados()
-        elif clave == 'lote':
-            _lote(app)
-        elif clave == 'lista':
-            if gestion.elegir_lista(app):
-                app.cargar()
-        elif clave == 'gestionar':
-            if gestion.gestionar_listas(app):
-                app.cargar()
-        elif clave == 'copias':
-            copias.gestionar(app)
-            app.refrescar_instalados()
-        elif clave == 'actualizar':
-            app.actualizar_listas()
-        elif clave == 'ajustes':
-            const.ADDON.openSettings()
+        elif clave == 'mas' and _mas(app):
+            return
+
+
+def _mas(app):
+    ops = [('lote', 'varios', T('cl_lote'), ''),
+           ('lista', 'listas', T('cl_lista', nombre=app.nombre_lista), ''),
+           ('gestionar', 'gestionar', T('gestionar_listas'), T('gestionar_desc')),
+           ('actualizar', 'actualizar', T('cl_actualizar'), ''),
+           ('copias', 'copias', T('cl_copias'), ''),
+           ('interfaz', 'interfaz', T('b_interfaz'), ''),
+           ('ajustes', 'ajustes', T('cl_ajustes'), '')]
+    _, clave = elegir(T('b_mas'), ops)
+    if clave == 'lote':
+        _lote(app)
+    elif clave == 'lista':
+        if gestion.elegir_lista(app):
             app.cargar()
+    elif clave == 'gestionar':
+        if gestion.gestionar_listas(app):
+            app.cargar()
+    elif clave == 'actualizar':
+        app.actualizar_listas()
+    elif clave == 'copias':
+        copias.gestionar(app)
+        app.refrescar_instalados()
+    elif clave == 'interfaz':
+        xbmc.executebuiltin('RunScript(%s,elegir_interfaz)' % const.ID)
+        return True
+    elif clave == 'ajustes':
+        const.ADDON.openSettings()
+        app.cargar()
+    return False
 
 
 def _explorar(app):
@@ -68,17 +90,18 @@ def _explorar(app):
             app.actualizar_top()
         finally:
             xbmc.executebuiltin('Dialog.Close(busydialognocancel)')
+    pos = 0
     while True:
-        cats = app.categorias()
+        cats = [c for c in app.categorias() if c['id'] != CAT_INSTALADOS]
         items = []
         for c in cats:
             li = xbmcgui.ListItem(c['nombre'], T('n_addons', n=c['total']))
             li.setArt({'icon': c['icono'], 'thumb': c['icono']})
             items.append(li)
-        i = D().select(T('cl_categorias'), items, useDetails=True)
-        if i < 0:
+        pos = D().select(T('cl_categorias'), items, useDetails=True, preselect=pos)
+        if pos < 0:
             return
-        app.categoria = cats[i]['id']
+        app.categoria = cats[pos]['id']
         if app.categoria == CAT_PACKS:
             _packs(app)
         else:
@@ -99,12 +122,11 @@ def _listar(app):
             ic = app.icono(e)
             li.setArt({'icon': ic, 'thumb': ic})
             items.append(li)
-        i = D().select('%s - %s' % (app.etiqueta_filtro(), T('n_addons', n=len(ents))), items,
-                       preselect=pos, useDetails=True)
-        if i < 0:
+        pos = D().select('%s - %s' % (app.etiqueta_filtro(), T('n_addons', n=len(ents))), items,
+                         preselect=pos, useDetails=True)
+        if pos < 0:
             return
-        pos = i
-        app.menu_contextual(ents[i])
+        app.menu_contextual(ents[pos])
 
 
 def _packs(app):
@@ -113,15 +135,12 @@ def _packs(app):
         items = []
         for p in packs:
             li = xbmcgui.ListItem(p['nombre'], T('pack_desc', n=len(p['addons'])))
-            li.setArt({'icon': p['icono'], 'thumb': p['icono']})
+            li.setArt({'icon': iconos.arte(p['icono']), 'thumb': iconos.arte(p['icono'])})
             items.append(li)
         i = D().select(T('c_packs'), items, useDetails=True)
         if i < 0:
             return
-        p = packs[i]
-        D().textviewer(p['nombre'], p['descripcion'] + '\n\n' + '\n'.join(
-            '- %s' % e.nombre for e in app.entradas_de_pack(p)))
-        app.instalar_pack(p)
+        app.instalar_pack(packs[i])
 
 
 def _lote(app):

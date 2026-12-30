@@ -77,7 +77,16 @@ def escribir_json(ruta, datos):
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(datos, f, ensure_ascii=False, indent=2)
             f.write('\n')
-        os.replace(tmp, ruta)
+            f.flush()
+            os.fsync(f.fileno())
+        for intento in range(10):
+            try:
+                os.replace(tmp, ruta)
+                break
+            except PermissionError:
+                if intento == 9:
+                    raise
+                time.sleep(0.1)
     except Exception:
         try:
             os.remove(tmp)

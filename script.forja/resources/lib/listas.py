@@ -10,12 +10,44 @@ from .util import (ahora_iso, ajuste, asegurar_dir, borrar_arbol, dominio, escri
 class GestorListas:
     def __init__(self):
         asegurar_dir(const.DIR_LISTAS)
-        self.estado = leer_json(const.ARCHIVO_ESTADO, {}) or {}
+        self._cache = {}
+        self.recargar()
+
+    def recargar(self):
+        self.estado = self._leer_estado()
         self._cache = {}
         self._normalizar_estado()
 
+    def _leer_estado(self):
+        datos = leer_json(const.ARCHIVO_ESTADO)
+        if isinstance(datos, dict) and isinstance(datos.get('listas', {}), dict):
+            return datos
+        estado = {'listas': {}, 'orden': []}
+        if not os.path.exists(const.ARCHIVO_ESTADO):
+            return estado
+        log('estado.json dañado: se reconstruye a partir de las listas guardadas')
+        try:
+            os.replace(const.ARCHIVO_ESTADO, const.ARCHIVO_ESTADO + '.danado')
+        except OSError:
+            pass
+        for nombre in sorted(os.listdir(const.DIR_LISTAS)):
+            lid, ext = os.path.splitext(nombre)
+            lista = leer_json(os.path.join(const.DIR_LISTAS, nombre))
+            if ext != '.json' or lid == const.ID_DEFECTO or not isinstance(lista, dict):
+                continue
+            estado['listas'][lid] = {'nombre': lista.get('nombre') or lid, 'origen': {'tipo': 'local'},
+                                     'total': len(lista.get('addons') or [])}
+            estado['orden'].append(lid)
+        return estado
+
+    def marcar(self, clave, valor):
+        self.recargar()
+        self.estado[clave] = valor
+        self.guardar_estado()
+
     def _normalizar_estado(self):
         e = self.estado
+        antes = copy.deepcopy(e)
         e.setdefault('version', 1)
         e.setdefault('listas', {})
         e.setdefault('orden', [])
@@ -35,7 +67,8 @@ class GestorListas:
                 e['orden'].append(lid)
         if e['activa'] != const.ID_TODAS and e['activa'] not in e['listas']:
             e['activa'] = const.ID_DEFECTO
-        self.guardar_estado()
+        if e != antes:
+            self.guardar_estado()
 
     def guardar_estado(self):
         escribir_json(const.ARCHIVO_ESTADO, self.estado)
@@ -70,7 +103,7 @@ class GestorListas:
         escribir = meta is None or not os.path.exists(ruta) or (
             self._rehacer and meta.get('origen', {}).get('tipo') == 'empaquetada')
         if not escribir and meta.get('origen', {}).get('tipo') == 'empaquetada' \
-                and not meta.get('etag') and not meta.get('modificado'):
+                and not meta.get('etag') and not meta.get('modificado') and not meta.get('actualizada'):
             actual = leer_json(ruta, {}) or {}
             if version_mayor(empaquetada.version, actual.get('version', '0')):
                 escribir = True
@@ -114,8 +147,17 @@ class GestorListas:
 
     def lista_activa(self):
         if self.id_activa == const.ID_TODAS:
-            return catalogo.combinar([self.cargar(l) for l in self.estado['orden']])
+            return catalogo.combinar(self.listas_legibles())
         return self.cargar(self.id_activa)
+
+    def listas_legibles(self):
+        out = []
+        for lid in list(self.estado['orden']):
+            try:
+                out.append(self.cargar(lid))
+            except ErrorCatalogo as e:
+                log(str(e))
+        return out
 
     def activar(self, lid):
         if lid != const.ID_TODAS and lid not in self.estado['listas']:
@@ -161,7 +203,11 @@ class GestorListas:
         url = red.normalizar_url(url)
         texto, etag, mod = red.get_texto(url)
         lista, origen = self._interpretar(texto, url, nombre, datadir)
-        return self._registrar(lista, nombre or lista.nombre, origen, etag=etag, modificado=mod)
+        lid = self._registrar(lista, nombre or lista.nombre, origen, etag=etag, modificado=mod)
+        if nombre:
+            self.estado['listas'][lid]['renombrada'] = True
+            self.guardar_estado()
+        return lid
 
     def _interpretar(self, texto, url, nombre=None, datadir=None):
         if texto.lstrip().startswith('<'):
@@ -203,6 +249,20 @@ class GestorListas:
         o = (self._meta(lid) or {}).get('origen', {})
         return bool(self._urls_actualizacion(lid)) or (o.get('tipo') == 'archivo')
 
+    def asegurar_descargada(self, intentos=3):
+        meta = self._meta(const.ID_DEFECTO)
+        if not meta or meta.get('actualizada') or not self.puede_actualizarse(const.ID_DEFECTO):
+            return True
+        for n in range(intentos):
+            try:
+                self.actualizar(const.ID_DEFECTO, forzar=True)
+                return True
+            except (red.ErrorRed, ErrorCatalogo) as e:
+                log('Primera descarga de la lista (intento %d): %s' % (n + 1, e))
+                if n + 1 < intentos:
+                    time.sleep(1.5)
+        return False
+
     def actualizar(self, lid, forzar=False):
         meta = self._meta(lid)
         if meta is None:
@@ -233,11 +293,20 @@ class GestorListas:
                     ultimo_error = e
             if ultimo_error is not None:
                 raise ultimo_error
-            meta['actualizada'] = ahora_iso()
             if texto is None:
+                self.recargar()
+                meta = self._meta(lid)
+                if meta is None:
+                    return 'no_aplica'
+                meta['actualizada'] = ahora_iso()
                 self.guardar_estado()
                 return 'sin_cambios'
             lista, _ = self._interpretar(texto, url, datadir=origen.get('datadir'))
+        self.recargar()
+        meta = self._meta(lid)
+        if meta is None or (meta.get('editada') and not forzar):
+            return 'no_aplica'
+        meta.pop('editada', None)
         if meta.get('renombrada'):
             lista.nombre = meta['nombre']
         elif lid != const.ID_DEFECTO:
@@ -253,13 +322,13 @@ class GestorListas:
     def actualizar_todas(self):
         hechas, errores = 0, []
         for lid in list(self.estado['orden']):
-            if not self.puede_actualizarse(lid):
+            if not self.puede_actualizarse(lid) or (self._meta(lid) or {}).get('editada'):
                 continue
             try:
                 if self.actualizar(lid) == 'actualizada':
                     hechas += 1
             except (red.ErrorRed, ErrorCatalogo) as e:
-                errores.append((self._meta(lid).get('nombre', lid), str(e)))
+                errores.append(((self._meta(lid) or {}).get('nombre', lid), str(e)))
                 log('Actualizar lista %s: %s' % (lid, e))
         return hechas, errores
 
@@ -268,7 +337,7 @@ class GestorListas:
         limite = time.time() - horas * 3600
         out = []
         for lid in self.estado['orden']:
-            if not self.puede_actualizarse(lid):
+            if not self.puede_actualizarse(lid) or self._meta(lid).get('editada'):
                 continue
             try:
                 t = time.mktime(time.strptime(self._meta(lid).get('actualizada', ''), '%Y-%m-%dT%H:%M:%S'))
@@ -340,6 +409,7 @@ class GestorListas:
         escribir_json(self._ruta(lid), lista.a_dict())
         meta['total'] = len(lista.entradas)
         meta['actualizada'] = ahora_iso()
+        meta['editada'] = True
         self.guardar_estado()
         self._cache.pop(lid, None)
 

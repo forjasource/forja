@@ -196,7 +196,7 @@ def url_zip(e):
     url = e.zip or ''
     if '{version}' not in url:
         return url
-    ver = remota(e)
+    ver = remota(e) or remota(e, forzar=True)
     if not ver:
         raise red.ErrorRed(T('err_sin_version'))
     return url.replace('{version}', ver)
